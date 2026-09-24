@@ -1,9 +1,14 @@
 {
-  "name": "my-first-extension",
-  "displayName": "My first extension",
-  "version": "0.0.1",
-  "description": "A basic Plasmo extension.",
-  "author": "Plasmo Corp. <foss@plasmo.com>",
+  "name": "tab-explorer",
+  "displayName": "TAB Explorer",
+  "version": "1.0.0",
+  "description": "Organize tabs into workspaces, folders, and links in Chrome's side panel.",
+  "author": "Benaziza Ayoub <anesbenaziza19@gmail.com>",
+  "homepage": "https://github.com/Iyuu8/TAB-Explorer",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Iyuu8/TAB-Explorer.git"
+  },
   "scripts": {
     "dev": "plasmo dev",
     "build": "plasmo build",
@@ -26,8 +31,9 @@
   },
   "manifest": {
     "host_permissions": [
-      "https://*/*"
+      "https://www.google.com/*"
     ],
     "permissions": ["tabs", "storage", "sidePanel", "favicon"]
   }
 }
+

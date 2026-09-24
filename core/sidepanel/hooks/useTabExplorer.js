@@ -512,15 +512,50 @@ export function useTabExplorer() {
     pushHistory()
     const now = Date.now()
 
+    // Remove items from clipboard that are descendants of other folders in the clipboard,
+    // so we don't paste them twice (once inside the parent, once at the target root).
+    const topLevelClipboardFolderIds = new Set(clipboard.items.filter(i => i.type === "folder").map(i => i.id))
+    const allClipboardDescendantFolders = new Set()
+    const allClipboardDescendantLinks = new Set()
+    topLevelClipboardFolderIds.forEach(fid => {
+      const { folderIds, linkIds } = collectDescendants(fid)
+      folderIds.forEach(id => { if (id !== fid) allClipboardDescendantFolders.add(id) })
+      linkIds.forEach(id => allClipboardDescendantLinks.add(id))
+    })
+
+    const topLevelItems = clipboard.items.filter(it => {
+      if (it.type === "folder" && allClipboardDescendantFolders.has(it.id)) return false
+      if (it.type === "link" && allClipboardDescendantLinks.has(it.id)) return false
+      return true
+    })
+
     if (clipboard.mode === "cut") {
-      const folderIds = new Set(clipboard.items.filter((i) => i.type === "folder").map((i) => i.id))
-      const linkIds = new Set(clipboard.items.filter((i) => i.type === "link").map((i) => i.id))
+      const folderIds = new Set(topLevelItems.filter((i) => i.type === "folder").map((i) => i.id))
+      const linkIds = new Set(topLevelItems.filter((i) => i.type === "link").map((i) => i.id))
+      
+      const descendantFolderIds = new Set()
+      const descendantLinkIds = new Set()
+
       folderIds.forEach((fid) => {
-        const { folderIds: desc } = collectDescendants(fid)
-        if (desc.includes(targetFolderId)) folderIds.delete(fid) // no dropping a folder into itself
+        const { folderIds: descF, linkIds: descL } = collectDescendants(fid)
+        if (descF.includes(targetFolderId)) {
+          folderIds.delete(fid) // no dropping a folder into itself
+        } else {
+          descF.forEach(id => { if (id !== fid) descendantFolderIds.add(id) })
+          descL.forEach(id => descendantLinkIds.add(id))
+        }
       })
-      setFolders((prev) => prev.map((f) => (folderIds.has(f.id) ? { ...f, parentId: targetFolderId, workspaceId: activeWorkspaceId, updatedAt: now } : f)))
-      setLinks((prev) => prev.map((l) => (linkIds.has(l.id) ? { ...l, parentId: targetFolderId, workspaceId: activeWorkspaceId, updatedAt: now } : l)))
+      
+      setFolders((prev) => prev.map((f) => {
+        if (folderIds.has(f.id)) return { ...f, parentId: targetFolderId, workspaceId: activeWorkspaceId, updatedAt: now }
+        if (descendantFolderIds.has(f.id)) return { ...f, workspaceId: activeWorkspaceId, updatedAt: now }
+        return f
+      }))
+      setLinks((prev) => prev.map((l) => {
+        if (linkIds.has(l.id)) return { ...l, parentId: targetFolderId, workspaceId: activeWorkspaceId, updatedAt: now }
+        if (descendantLinkIds.has(l.id)) return { ...l, workspaceId: activeWorkspaceId, updatedAt: now }
+        return l
+      }))
       setClipboard(null)
     } else {
       const newFolders = []
@@ -533,7 +568,7 @@ export function useTabExplorer() {
         folders.filter((f) => f.parentId === sourceId).forEach((f) => duplicateFolder(f.id, clone.id))
         links.filter((l) => l.parentId === sourceId).forEach((l) => newLinks.push({ ...l, id: makeId(), parentId: clone.id, workspaceId: activeWorkspaceId, createdAt: now, updatedAt: now }))
       }
-      clipboard.items.forEach((it) => {
+      topLevelItems.forEach((it) => {
         if (it.type === "folder") duplicateFolder(it.id, targetFolderId)
         else {
           const src = links.find((l) => l.id === it.id)

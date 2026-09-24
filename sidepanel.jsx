@@ -199,9 +199,6 @@ export default function SidePanel() {
           <img src={logo} alt="" className="brand-logo" />
           <span className="brand-title">TAB <b>Explorer</b></span>
         </div>
-        <button className="expand-btn" title="Open in full view" onClick={openFullPage}>
-          <Maximize2 size={14} />
-        </button>
       </header>
 
       {restorableTabs && (
@@ -233,7 +230,10 @@ export default function SidePanel() {
       <WorkspaceSwitcher
         workspaces={workspaces}
         activeWorkspaceId={activeWorkspaceId}
-        onSelect={(id) => setActiveWorkspaceId(id)}
+        onSelect={(id) => {
+          setActiveWorkspaceId(id)
+          clearSelection()
+        }}
         onContextMenu={openContextMenu}
       />
 
@@ -316,7 +316,7 @@ export default function SidePanel() {
       )}
 
       <footer className="status-bar">
-        <span>{activeWorkspace ? 1 : 0} Active workspace</span>
+        <span>{workspaces.length} Active workspace{workspaces.length !== 1 ? 's' : ''}</span>
         <span className="backup-actions">
           <button onClick={engine.exportData} title="Export backup JSON">Export</button>
           <button onClick={() => importInputRef.current && importInputRef.current.click()} title="Import backup JSON">Import</button>

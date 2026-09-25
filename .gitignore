@@ -31,4 +31,8 @@ dist/
 
 # typescript
 .tsbuildinfo
+
+# local project resources
+scripts/
+store-assets/
 

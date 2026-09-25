@@ -124,9 +124,9 @@ In the Chrome Developer Dashboard under the **Privacy** tab:
 
 ### Privacy Policy URL [REQUIRED]
 ```text
-https://github.com/Iyuu8/TAB-Explorer/blob/main/PRIVACY.md
+https://github.com/Iyuu8/TAB-Explorer/blob/master/PRIVACY.md
 ```
-*(Or the raw link: `https://raw.githubusercontent.com/Iyuu8/TAB-Explorer/main/PRIVACY.md`)*
+*(Or the raw link: `https://raw.githubusercontent.com/Iyuu8/TAB-Explorer/master/PRIVACY.md`)*
 
 ---
 

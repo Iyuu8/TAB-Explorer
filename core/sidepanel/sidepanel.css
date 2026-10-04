@@ -698,3 +698,11 @@ html, body, #__plasmo {
   pointer-events: none;
   z-index: 1;
 }
+
+.link-file-glyph {
+  color: var(--icon-blue);
+  flex-shrink: 0;
+}
+.row-selected .link-file-glyph {
+  color: var(--selected-fg);
+}

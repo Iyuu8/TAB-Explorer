@@ -1,13 +1,21 @@
-// Tree.jsx
 import React, { useEffect, useMemo, useRef, useState } from "react"
-import { ChevronRight, Star, X } from "lucide-react"
-import { inferLinkIcon } from "../lib/utils"
+import { ChevronRight, Star, X, File } from "lucide-react"
+import { inferLinkIcon, isFileUrl, normalizeLinkUrl } from "../lib/utils"
 
 function LinkGlyph({ link }) {
   const [broken, setBroken] = useState(false)
+  const isFile = isFileUrl(link.url)
+
+  if (isFile && !link.icon) {
+    return <File size={12} className="link-file-glyph" style={{ flexShrink: 0, opacity: 0.85 }} />
+  }
+
   const icon = link.icon || inferLinkIcon(link.url, link.title) || link.favicon
   if (icon && !broken) {
     return <img src={icon} width="12" height="12" onError={() => setBroken(true)} style={{ flexShrink: 0, borderRadius: 2 }} alt="" />
+  }
+  if (isFile) {
+    return <File size={12} className="link-file-glyph" style={{ flexShrink: 0, opacity: 0.85 }} />
   }
   const fallback = (link.title || link.url || "?").trim().charAt(0).toUpperCase()
   return <span className="link-fallback" title={link.url}>{fallback}</span>
@@ -72,7 +80,7 @@ export default function Tree({ engine }) {
     openContextMenu, query, deleteOne, toggleFolderStarred, clearSelection,
     globalSearchResults, getFolderPath, getWorkspaceName,
     globalChildFolders, globalChildLinks, globalDirectCount,
-    moveItems, setToast, setActiveWorkspaceId
+    moveItems, setToast, setActiveWorkspaceId, openUrl
   } = engine
 
   const [hoveredFolderId, setHoveredFolderId] = useState(null)
@@ -217,9 +225,16 @@ export default function Tree({ engine }) {
     if (!raw) return
     try {
       const items = JSON.parse(raw)
-      moveItems(items, targetFolderId)
+      if (Array.isArray(items) && items.length && items[0].id) {
+        moveItems(items, targetFolderId)
+        return
+      }
     } catch {
-      // ignore malformed payloads (e.g. a drag originating outside the app)
+      // not a JSON internal move payload
+    }
+    const trimmed = raw.trim().replace(/^["']|["']$/g, "")
+    if (trimmed && (isFileUrl(trimmed) || /^(https?|file):\/\//i.test(trimmed))) {
+      if (engine.createLink) engine.createLink("", trimmed, targetFolderId)
     }
   }
 
@@ -362,7 +377,8 @@ export default function Tree({ engine }) {
           clickSelect("link", link.id, e)
         }}
         onDoubleClick={() => {
-          if (typeof chrome !== "undefined" && chrome.tabs) chrome.tabs.create({ url: link.url })
+          if (openUrl) openUrl(link.url)
+          else if (typeof chrome !== "undefined" && chrome.tabs) chrome.tabs.create({ url: normalizeLinkUrl(link.url) })
         }}
         onContextMenu={(e) => openContextMenu(e, { type: "link", id: link.id })}
         {...(!global ? {
@@ -507,7 +523,8 @@ export default function Tree({ engine }) {
           clickSelect("link", link.id, e)
         }}
         onDoubleClick={() => {
-          if (typeof chrome !== "undefined" && chrome.tabs) chrome.tabs.create({ url: link.url })
+          if (openUrl) openUrl(link.url)
+          else if (typeof chrome !== "undefined" && chrome.tabs) chrome.tabs.create({ url: normalizeLinkUrl(link.url) })
         }}
         onContextMenu={(e) => openContextMenu(e, { type: "link", id: link.id })}
       >

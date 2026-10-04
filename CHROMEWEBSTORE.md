@@ -99,6 +99,7 @@ All assets are generated at standard Chrome Web Store specifications and stored 
 | `sidePanel` | `permissions` | Required to display the TAB Explorer user interface docked inside Chrome's native side panel. |
 | `favicon` | `permissions` | Required to display website favicon icons for saved tab links using Chrome's native internal `_favicon` cache API. |
 | `https://www.google.com/*` | `host_permissions` | Required solely to load website favicon images from Google's public favicon service (https://www.google.com/s2/favicons) for saved links when local cached icons are unavailable. |
+| `file:///*` | `host_permissions` | Required to open and access local files (such as local PDFs, HTML docs, or text files) saved by the user via their file path when 'Allow access to file URLs' is enabled. |
 
 ---
 

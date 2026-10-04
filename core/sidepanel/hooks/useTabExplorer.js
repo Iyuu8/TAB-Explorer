@@ -1,6 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { loadState, saveState, loadHistory, saveHistory, onStateChanged, normalizeState } from "../lib/storage"
-import { BATCH_SIZE, BATCH_DELAY_MS, MAX_HISTORY, FOLDER_PALETTE, makeId, emptyState, inferLinkIcon } from "../lib/utils"
+import {
+  BATCH_SIZE,
+  BATCH_DELAY_MS,
+  MAX_HISTORY,
+  FOLDER_PALETTE,
+  makeId,
+  emptyState,
+  inferLinkIcon,
+  normalizeLinkUrl,
+  inferDefaultTitle,
+  isFileUrl
+} from "../lib/utils"
 
 export function useTabExplorer() {
   const [workspaces, setWorkspaces] = useState([])
@@ -340,17 +351,26 @@ export function useTabExplorer() {
 
   function createLink(title, url, parentId) {
     if (!activeWorkspaceId || !url.trim()) return
-    const cleanTitle = title.trim() || url.trim()
-    const cleanUrl = url.trim()
+    const cleanUrl = normalizeLinkUrl(url)
+    const cleanTitle = inferDefaultTitle(url, title)
+    if (!cleanUrl) return
     if (links.some(l => l.workspaceId === activeWorkspaceId && l.parentId === (parentId || null) && l.title.toLowerCase() === cleanTitle.toLowerCase())) {
-      setToast("A link with this name already exists here")
+      setToast("A link or file with this name already exists here")
       return
     }
     pushHistory()
     const now = Date.now()
+    const isFile = isFileUrl(cleanUrl)
     const link = {
-      id: makeId(), workspaceId: activeWorkspaceId, parentId: parentId || null,
-      title: cleanTitle, url: cleanUrl, favicon: "", icon: inferLinkIcon(cleanUrl, cleanTitle), createdAt: now, updatedAt: now
+      id: makeId(),
+      workspaceId: activeWorkspaceId,
+      parentId: parentId || null,
+      title: cleanTitle,
+      url: cleanUrl,
+      favicon: "",
+      icon: isFile ? "" : inferLinkIcon(cleanUrl, cleanTitle),
+      createdAt: now,
+      updatedAt: now
     }
     setLinks((prev) => [...prev, link])
     if (parentId) setExpanded((prev) => ({ ...prev, [parentId]: true }))
@@ -394,18 +414,20 @@ export function useTabExplorer() {
   }
 
   function updateLinkDetails(id, title, url, icon) {
-    const cleanUrl = url.trim()
+    const cleanUrl = normalizeLinkUrl(url)
     if (!cleanUrl) return
-    const cleanTitle = title.trim() || cleanUrl
+    const cleanTitle = inferDefaultTitle(url, title)
     const target = links.find(l => l.id === id)
     if (target && links.some(l => l.id !== id && l.workspaceId === target.workspaceId && l.parentId === target.parentId && l.title.toLowerCase() === cleanTitle.toLowerCase())) {
-      setToast("A link with this name already exists here")
+      setToast("A link or file with this name already exists here")
       return
     }
     pushHistory()
+    const isFile = isFileUrl(cleanUrl)
+    const updatedIcon = icon !== undefined ? icon : (isFile ? "" : inferLinkIcon(cleanUrl, cleanTitle))
     setLinks((prev) => prev.map((l) => (
       l.id === id
-        ? { ...l, title: cleanTitle, url: cleanUrl, icon, updatedAt: Date.now() }
+        ? { ...l, title: cleanTitle, url: cleanUrl, icon: updatedIcon, updatedAt: Date.now() }
         : l
     )))
   }
@@ -733,16 +755,93 @@ export function useTabExplorer() {
     return links.filter((l) => linkIds.includes(l.id))
   }
 
+  function createTabSafely(url, active = true) {
+    if (typeof chrome === "undefined" || !chrome.tabs) {
+      window.open(url, "_blank")
+      return
+    }
+    try {
+      const res = chrome.tabs.create({ url, active })
+      if (res && typeof res.catch === "function") {
+        res.catch((err) => {
+          const msg = err && err.message ? err.message : String(err)
+          if (url.startsWith("file://") && msg.includes("allow-file-access")) {
+            setToast("To open local files, please enable 'Allow access to file URLs' in extension settings.")
+            try {
+              chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` })
+            } catch {}
+          } else {
+            setToast(`Could not open: ${msg}`)
+          }
+        })
+      }
+    } catch (err) {
+      setToast(`Could not open: ${err.message || err}`)
+    }
+  }
+
+  function openUrl(rawUrl, active = true) {
+    const finalUrl = normalizeLinkUrl(rawUrl)
+    if (!finalUrl) return
+
+    if (typeof chrome === "undefined" || !chrome.tabs) {
+      window.open(finalUrl, "_blank")
+      return
+    }
+
+    if (finalUrl.startsWith("file://")) {
+      if (chrome.extension && typeof chrome.extension.isAllowedFileSchemeAccess === "function") {
+        chrome.extension.isAllowedFileSchemeAccess((isAllowed) => {
+          if (!isAllowed) {
+            setToast("To open local files, please enable 'Allow access to file URLs' in extension settings.")
+            try {
+              chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` })
+            } catch {}
+            return
+          }
+          createTabSafely(finalUrl, active)
+        })
+        return
+      }
+    }
+
+    createTabSafely(finalUrl, active)
+  }
+
   function openTabsBatched(urlList) {
     if (typeof chrome === "undefined" || !chrome.tabs) return
-    let i = 0
-    function openNext() {
-      const batch = urlList.slice(i, i + BATCH_SIZE)
-      batch.forEach((url) => chrome.tabs.create({ url, active: false }))
-      i += BATCH_SIZE
-      if (i < urlList.length) setTimeout(openNext, BATCH_DELAY_MS)
+    const normalized = urlList.map(normalizeLinkUrl).filter(Boolean)
+    if (!normalized.length) return
+
+    const hasFileUrls = normalized.some((u) => u.startsWith("file://"))
+    if (hasFileUrls && chrome.extension && typeof chrome.extension.isAllowedFileSchemeAccess === "function") {
+      chrome.extension.isAllowedFileSchemeAccess((isAllowed) => {
+        if (!isAllowed) {
+          setToast("To open local files, please enable 'Allow access to file URLs' in extension settings.")
+          try {
+            chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` })
+          } catch {}
+          const nonFileUrls = normalized.filter((u) => !u.startsWith("file://"))
+          if (nonFileUrls.length) runBatched(nonFileUrls)
+          return
+        }
+        runBatched(normalized)
+      })
+      return
     }
-    openNext()
+
+    runBatched(normalized)
+
+    function runBatched(list) {
+      let i = 0
+      function openNext() {
+        const batch = list.slice(i, i + BATCH_SIZE)
+        batch.forEach((url) => createTabSafely(url, false))
+        i += BATCH_SIZE
+        if (i < list.length) setTimeout(openNext, BATCH_DELAY_MS)
+      }
+      openNext()
+    }
   }
 
   function requestOpen(target) {
@@ -808,6 +907,11 @@ export function useTabExplorer() {
           e.preventDefault()
           deleteItems(selection)
         }
+      } else if (e.key === "Enter") {
+        if (selection.length) {
+          e.preventDefault()
+          requestOpenMultiple(selection)
+        }
       } else if (e.key === "F2") {
         if (selection.length === 1) {
           const sel = selection[0]
@@ -870,7 +974,7 @@ export function useTabExplorer() {
     createWorkspace, createFolder, createLink, updateFolderColor, updateFolderDetails, toggleFolderStarred, updateLinkDetails, updateWorkspaceName, deleteItems, deleteOne, deleteWorkspace,
     setActiveWorkspaceId, setExpanded,
     // tabs
-    saveTabs, saveTabsToNewFolder, requestOpen, requestOpenMultiple, collectLinksForOpen, openTabsBatched,
+    openUrl, createTabSafely, saveTabs, saveTabsToNewFolder, requestOpen, requestOpenMultiple, collectLinksForOpen, openTabsBatched,
     // undo
     undo, historyCount
   }

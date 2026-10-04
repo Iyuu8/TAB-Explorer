@@ -1,7 +1,7 @@
 {
   "name": "tab-explorer",
   "displayName": "TAB Explorer",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Organize tabs into workspaces, folders, and links in Chrome's side panel.",
   "author": "Benaziza Ayoub <anesbenaziza19@gmail.com>",
   "homepage": "https://github.com/Iyuu8/TAB-Explorer",
@@ -31,7 +31,8 @@
   },
   "manifest": {
     "host_permissions": [
-      "https://www.google.com/*"
+      "https://www.google.com/*",
+      "file:///*"
     ],
     "permissions": ["tabs", "storage", "sidePanel", "favicon"]
   }

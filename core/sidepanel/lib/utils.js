@@ -32,7 +32,92 @@ export function faviconUrl(domain) {
   return `https://www.google.com/s2/favicons?domain=${domain}&sz=64`
 }
 
+export function isFileUrl(url = "") {
+  if (!url || typeof url !== "string") return false
+  const trimmed = url.trim().replace(/^["']|["']$/g, "")
+  return (
+    trimmed.startsWith("file://") ||
+    /^[a-zA-Z]:[/\\]/.test(trimmed) ||
+    trimmed.startsWith("\\\\") ||
+    trimmed.startsWith("/")
+  )
+}
+
+export function normalizeLinkUrl(raw = "") {
+  if (!raw || typeof raw !== "string") return ""
+  let str = raw.trim()
+  // Strip surrounding quotes (from Windows "Copy as path")
+  str = str.replace(/^["']|["']$/g, "").trim()
+  if (!str) return ""
+
+  // Keep explicit web or extension protocols
+  if (/^(https?|chrome|chrome-extension|edge):\/\//i.test(str)) {
+    return str
+  }
+
+  // Windows drive letter: e.g. C:\path\to\file.ext or C:/path/to/file.ext
+  if (/^[a-zA-Z]:[/\\]/.test(str)) {
+    const forward = str.replace(/\\/g, "/")
+    return `file:///${forward}`
+  }
+
+  // Windows UNC path: e.g. \\server\share\file.ext
+  if (/^\\\\[^\\]/.test(str)) {
+    const forward = str.replace(/\\/g, "/").replace(/^\/+/, "")
+    return `file://${forward}`
+  }
+
+  // Starts with file: scheme
+  if (/^file:/i.test(str)) {
+    const withoutScheme = str.replace(/^file:\/*/i, "").replace(/\\/g, "/")
+    if (/^[a-zA-Z]:/.test(withoutScheme)) {
+      return `file:///${withoutScheme}`
+    }
+    return `file:///${withoutScheme.replace(/^\/+/, "")}`
+  }
+
+  // Absolute Unix / macOS path
+  if (str.startsWith("/")) {
+    return `file://${str}`
+  }
+
+  // Web address without scheme: e.g. domain.com or localhost:3000
+  if (/^([a-z0-9]+(-[a-z0-9]+)*\.)+[a-z]{2,}(:\d+)?(\/.*)?$/i.test(str) || /^localhost(:\d+)?(\/.*)?$/i.test(str)) {
+    return `https://${str}`
+  }
+
+  return str
+}
+
+export function inferDefaultTitle(rawUrl = "", rawTitle = "") {
+  const cleanTitle = (rawTitle || "").trim()
+  if (cleanTitle) return cleanTitle
+  const normalized = normalizeLinkUrl(rawUrl)
+  if (!normalized) return (rawUrl || "").trim()
+
+  if (normalized.startsWith("file://")) {
+    try {
+      const decoded = decodeURIComponent(normalized)
+      const parts = decoded.split("/").filter(Boolean)
+      if (parts.length > 0) {
+        return parts[parts.length - 1]
+      }
+    } catch {
+      const parts = normalized.split("/").filter(Boolean)
+      if (parts.length > 0) {
+        return parts[parts.length - 1]
+      }
+    }
+  }
+
+  return normalized
+}
+
 export function inferLinkIcon(url = "", title = "") {
+  if (isFileUrl(url)) {
+    return ""
+  }
+
   if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id && url) {
     return `chrome-extension://${chrome.runtime.id}/_favicon/?pageUrl=${encodeURIComponent(url)}&size=64`
   }

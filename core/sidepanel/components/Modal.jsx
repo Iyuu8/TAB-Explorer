@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react"
-import { BATCH_SIZE, FOLDER_PALETTE, LINK_ICON_OPTIONS, inferLinkIcon } from "../lib/utils"
+import { BATCH_SIZE, FOLDER_PALETTE, LINK_ICON_OPTIONS, inferLinkIcon, isFileUrl } from "../lib/utils"
 
 export default function Modal({
   modal, workspaces, folders, links, onClose,
@@ -67,13 +67,13 @@ export default function Modal({
     disabled = !text.trim()
     body = <input autoFocus className="modal-input" placeholder="Folder name" value={text} onChange={(e) => setText(e.target.value)} />
   } else if (modal.type === "newLink") {
-    title = "New Link"
+    title = "New Link or Local File"
     primary = "Create"
     disabled = !url.trim()
     body = (
       <>
-        <input autoFocus className="modal-input" placeholder="Name" value={text} onChange={(e) => setText(e.target.value)} />
-        <input className="modal-input" placeholder="https://..." value={url} onChange={(e) => setUrl(e.target.value)} />
+        <input autoFocus className="modal-input" placeholder="Name (optional for files)" value={text} onChange={(e) => setText(e.target.value)} />
+        <input className="modal-input" placeholder="https://... or C:\path\to\file" value={url} onChange={(e) => setUrl(e.target.value)} />
       </>
     )
   } else if (modal.type === "saveTabs") {
@@ -147,11 +147,12 @@ export default function Modal({
         </>
       )
     } else {
-      const autoIcon = inferLinkIcon(url, text)
+      const isFile = isFileUrl(url)
+      const autoIcon = isFile ? "" : inferLinkIcon(url, text)
       body = (
         <>
           <input autoFocus className="modal-input" placeholder="Name" value={text} onChange={(e) => setText(e.target.value)} />
-          <input className="modal-input" placeholder="https://..." value={url} onChange={(e) => setUrl(e.target.value)} />
+          <input className="modal-input" placeholder="https://... or C:\path\to\file" value={url} onChange={(e) => setUrl(e.target.value)} />
           <div className="modal-label">Icon</div>
           <select className="modal-input" value={linkIcon} onChange={(e) => setLinkIcon(e.target.value)}>
             {LINK_ICON_OPTIONS.map((option) => <option key={option.label} value={option.value}>{option.label}</option>)}
@@ -159,7 +160,7 @@ export default function Modal({
           <input className="modal-input" placeholder="Custom icon URL" value={customIcon} onChange={(e) => setCustomIcon(e.target.value)} />
           {(customIcon || linkIcon || autoIcon) && <img className="icon-preview" src={customIcon || linkIcon || autoIcon} alt="" />}
           <div className="property-list">
-            <div><span>Type</span><b>File</b></div>
+            <div><span>Type</span><b>{isFile ? "Local File" : "Link"}</b></div>
             <div><span>Created</span><b>{formatDate(editItem.createdAt)}</b></div>
             <div><span>Updated</span><b>{formatDate(editItem.updatedAt)}</b></div>
           </div>

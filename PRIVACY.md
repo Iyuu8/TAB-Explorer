@@ -53,6 +53,7 @@ In compliance with Chrome Web Store developer policies, we only request the mini
 - **`sidePanel`**: Used to host the TAB Explorer interface inside Chrome's native side panel.
 - **`favicon`**: Used to retrieve site icons from Chrome's internal browser cache.
 - **`host_permissions` (`https://www.google.com/*`)**: Used solely to fetch public website favicon images from Google's S2 favicon service for saved links.
+- **`host_permissions` (`file:///*`)**: Enables opening local files (such as PDFs, HTML docs, or text files) saved in your workspaces when "Allow access to file URLs" is granted in Chrome extension settings.
 
 TAB Explorer does **not** inject content scripts into web pages, does **not** read page DOM or passwords, does **not** intercept network traffic, and does **not** request broad access to all websites.
 

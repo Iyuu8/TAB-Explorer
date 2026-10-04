@@ -1,6 +1,8 @@
 // Persistence layer — everything the panel shows is backed by chrome.storage.local
 // so it survives closing the side panel, closing the browser, or reloading the extension.
 
+import { normalizeLinkUrl } from "./utils"
+
 export const STORAGE_KEY = "tabExplorerData"
 export const HISTORY_KEY = "tabExplorerHistory"
 export const DATA_VERSION = 1
@@ -26,6 +28,7 @@ export function normalizeState(raw) {
     })),
     links: links.map((link) => ({
       ...link,
+      url: normalizeLinkUrl(link.url || ""),
       parentId: link.parentId || null,
       favicon: link.favicon || "",
       icon: link.icon || ""
@@ -41,7 +44,10 @@ export function normalizeHistory(raw) {
     .map((snapshot) => ({
       workspaces: isArray(snapshot.workspaces),
       folders: isArray(snapshot.folders),
-      links: isArray(snapshot.links)
+      links: isArray(snapshot.links).map((link) => ({
+        ...link,
+        url: normalizeLinkUrl(link.url || "")
+      }))
     }))
 }
 

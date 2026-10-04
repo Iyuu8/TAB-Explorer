@@ -44,13 +44,13 @@ export default function ContextMenu({
 
   return (
     <div ref={menuRef} className="ctx-menu" style={position} onClick={(e) => e.stopPropagation()}>
-      {(isFolder || isWorkspace) && item("Open", () => onOpen(target), false, "Enter")}
+      {(isFolder || isWorkspace || isLink) && item("Open", () => onOpen(target), false, "Enter")}
       {!multi && (isFolder || isLink || isWorkspace) && item("Rename", () => onRename(target), false, "F2")}
       {item("Cut", onCut, !target, "Ctrl+X")}
       {item("Copy", onCopy, !target, "Ctrl+C")}
       {item("Paste", () => onPaste(isFolder ? target.id : null), !clipboard, "Ctrl+V")}
       {(isFolder || isWorkspace) && item("New Folder", () => onNewFolder(isFolder ? target.id : null))}
-      {(isFolder || isWorkspace) && item("New Link", () => onNewLink(isFolder ? target.id : null))}
+      {(isFolder || isWorkspace) && item("New Link / File", () => onNewLink(isFolder ? target.id : null))}
       {target && item("Delete", () => onDelete(target), false, "Del")}
       {target && item("Edit", () => onEdit(target))}
     </div>

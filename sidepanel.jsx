@@ -11,6 +11,7 @@ import SearchBar from "./core/sidepanel/components/SearchBar"
 import Tree from "./core/sidepanel/components/Tree"
 import ContextMenu from "./core/sidepanel/components/ContextMenu"
 import Modal from "./core/sidepanel/components/Modal"
+import { normalizeLinkUrl } from "./core/sidepanel/lib/utils"
 
 // =====================================================================================
 // TabExplorer — Side Panel (Surface A)
@@ -107,7 +108,12 @@ export default function SidePanel() {
     if (restorableTabs) {
       restorableTabs.forEach(tab => {
         if (isRealTab(tab.url)) {
-          chrome.tabs.create({ url: tab.url, active: tab.active, pinned: tab.pinned });
+          if (engine.openUrl) {
+            engine.openUrl(tab.url, tab.active)
+          } else {
+            const finalUrl = normalizeLinkUrl(tab.url)
+            chrome.tabs.create({ url: finalUrl, active: tab.active, pinned: tab.pinned })
+          }
         }
       });
     }
@@ -134,6 +140,7 @@ export default function SidePanel() {
     createWorkspace, createFolder, createLink, deleteItems, deleteWorkspace,
     setActiveWorkspaceId,
     saveTabs, saveTabsToNewFolder, requestOpen, requestOpenMultiple, collectLinksForOpen, openTabsBatched,
+    openUrl,
     undo, historyCount,
     folders, links, startRename,
     collapsedWorkspaces, toggleWorkspaceCollapsed
@@ -265,9 +272,16 @@ export default function SidePanel() {
               if (!raw) return
               try {
                 const items = JSON.parse(raw)
-                engine.moveItems(items, null)
+                if (Array.isArray(items) && items.length && items[0].id) {
+                  engine.moveItems(items, null)
+                  return
+                }
               } catch {
                 // ignore malformed payloads
+              }
+              const trimmed = raw.trim().replace(/^["']|["']$/g, "")
+              if (trimmed && (trimmed.startsWith("file://") || /^[a-zA-Z]:[/\\]/.test(trimmed) || /^(https?|file):\/\//i.test(trimmed))) {
+                if (engine.createLink) engine.createLink("", trimmed, null)
               }
             }}
           >

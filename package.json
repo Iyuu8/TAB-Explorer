@@ -10,7 +10,7 @@
     "url": "https://github.com/Iyuu8/TAB-Explorer.git"
   },
   "scripts": {
-    "dev": "plasmo dev",
+    "dev": "plasmo dev --no-cs-reload",
     "build": "plasmo build",
     "package": "plasmo package"
   },
@@ -30,11 +30,17 @@
     "typescript": "5.3.3"
   },
   "manifest": {
+    "commands": {
+      "save-tabs": {
+        "suggested_key": { "default": "Ctrl+Shift+S" },
+        "description": "Save tabs from the current window"
+      }
+    },
     "host_permissions": [
-      "https://www.google.com/*",
+      "<all_urls>",
       "file:///*"
     ],
-    "permissions": ["tabs", "storage", "sidePanel", "favicon"]
+    "permissions": ["tabs", "storage", "sidePanel", "favicon", "downloads", "unlimitedStorage"]
   }
 }
 

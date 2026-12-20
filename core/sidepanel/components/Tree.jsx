@@ -1,24 +1,101 @@
 import React, { useEffect, useMemo, useRef, useState } from "react"
-import { ChevronRight, Star, X, File } from "lucide-react"
-import { inferLinkIcon, isFileUrl, normalizeLinkUrl } from "../lib/utils"
+import { ChevronRight, Star, X } from "lucide-react"
+import {
+  inferLinkIcon,
+  isFileUrl,
+  isWebUrl,
+  normalizeLinkUrl,
+  normalizeFileUrl,
+  extractDroppedItems,
+  extractDroppedEntries,
+  readAllDroppedEntries,
+  extractFilesFromDataTransfer,
+  resolveDroppedTabs,
+  resolveIconUrl,
+  getDomainFromUrl,
+  faviconUrl,
+  isIconMismatched
+} from "../lib/utils"
+import { FileIconGlyph } from "../lib/fileIcons"
+import { prefetchFileForLink, getCachedFileForLink } from "../lib/fileStorage"
 
-function LinkGlyph({ link }) {
-  const [broken, setBroken] = useState(false)
-  const isFile = isFileUrl(link.url)
+function getIconSources(link) {
+  if (!link || !link.url) return []
+  const sources = []
 
-  if (isFile && !link.icon) {
-    return <File size={12} className="link-file-glyph" style={{ flexShrink: 0, opacity: 0.85 }} />
+  const currentExtId = typeof chrome !== "undefined" && chrome?.runtime?.id ? chrome.runtime.id : ""
+
+  // 1. link.icon (with stale extension ID updated to current runtime ID)
+  // Skip if icon belongs to a different domain/service than link.url
+  if (link.icon && typeof link.icon === "string" && !isIconMismatched(link.icon, link.url)) {
+    const resolved = resolveIconUrl(link.icon, link.url)
+    if (resolved && !sources.includes(resolved)) {
+      sources.push(resolved)
+    }
   }
 
-  const icon = link.icon || inferLinkIcon(link.url, link.title) || link.favicon
-  if (icon && !broken) {
-    return <img src={icon} width="12" height="12" onError={() => setBroken(true)} style={{ flexShrink: 0, borderRadius: 2 }} alt="" />
+  // 2. If chrome extension _favicon endpoint is available, and link.url is web URL
+  if (currentExtId && isWebUrl(link.url) && /^https?:\/\//i.test(link.url)) {
+    const chromeFavicon = `chrome-extension://${currentExtId}/_favicon/?pageUrl=${encodeURIComponent(link.url)}&size=64`
+    if (!sources.includes(chromeFavicon)) {
+      sources.push(chromeFavicon)
+    }
   }
-  if (isFile) {
-    return <File size={12} className="link-file-glyph" style={{ flexShrink: 0, opacity: 0.85 }} />
+
+  // 3. link.favicon (the real site favicon URL captured when saving tab)
+  // Skip if favicon belongs to a different domain/service than link.url
+  if (link.favicon && typeof link.favicon === "string" && !link.favicon.startsWith("chrome://") && !isIconMismatched(link.favicon, link.url)) {
+    if (!sources.includes(link.favicon)) {
+      sources.push(link.favicon)
+    }
   }
+
+  // 4. Reliable domain favicon service (Google S2 Favicon API)
+  const domain = getDomainFromUrl(link.url)
+  if (domain) {
+    const s2 = faviconUrl(domain)
+    if (!sources.includes(s2)) {
+      sources.push(s2)
+    }
+  }
+
+  return sources
+}
+
+function WebLinkIcon({ link }) {
+  const sources = useMemo(() => getIconSources(link), [link.id, link.url, link.icon, link.favicon])
+  const [sourceIndex, setSourceIndex] = useState(0)
+
+  useEffect(() => {
+    setSourceIndex(0)
+  }, [link.id, link.url, link.icon, link.favicon])
+
+  if (sourceIndex < sources.length) {
+    return (
+      <img
+        key={sources[sourceIndex]}
+        src={sources[sourceIndex]}
+        width="12"
+        height="12"
+        onError={() => setSourceIndex((prev) => prev + 1)}
+        style={{ flexShrink: 0, borderRadius: 2 }}
+        alt=""
+      />
+    )
+  }
+
   const fallback = (link.title || link.url || "?").trim().charAt(0).toUpperCase()
   return <span className="link-fallback" title={link.url}>{fallback}</span>
+}
+
+function LinkGlyph({ link }) {
+  const isFile = isFileUrl(link.url) || !!link.fileId || !!link.isStoredFile || !!link.backupFileId
+
+  if (isFile) {
+    return <FileIconGlyph link={link} size={12} />
+  }
+
+  return <WebLinkIcon link={link} />
 }
 
 function darkerFolderBack(frontColor) {
@@ -68,12 +145,14 @@ function dragKey(type, id) {
 
 // How close (in px) the pointer must be to the top/bottom edge of the
 // scrollable tree container before we start auto-scrolling during a drag.
-const AUTO_SCROLL_THRESHOLD = 48
-const AUTO_SCROLL_STEP = 4
+const AUTO_SCROLL_THRESHOLD = 52
+const AUTO_SCROLL_MIN_STEP = 3
+const AUTO_SCROLL_MAX_STEP = 16
 
 export default function Tree({ engine }) {
   const {
     activeWorkspaceId,
+    folders = [], links = [], collectLinksForOpen,
     childFolders, childLinks, wsFolders, wsLinks, expanded, setExpanded,
     isSelected, clickSelect, directCount, selection, selectedFolderId,
     renamingId, renameDraft, setRenameDraft, commitRename, setRenamingId, startRename,
@@ -91,9 +170,28 @@ export default function Tree({ engine }) {
   const pointerDragRef = useRef(null)
   const lastHoveredTargetRef = useRef(null)
   const [pointerDragPos, setPointerDragPos] = useState(null)
-  const draggingKeys = pointerDragPos ? new Set(pointerDragRef.current.items.map(it => dragKey(it.type, it.id))) : null
-
+  const [nativeDraggedItems, setNativeDraggedItems] = useState(null)
+  const [nativeDragging, setNativeDragging] = useState(false)
+  const isNativeDragActiveRef = useRef(false)
+  const activeFileDrag = useRef(null)
   const treeContainerRef = useRef(null)
+  const lastPointerPosRef = useRef(null)
+
+  const draggingKeys = useMemo(() => {
+    if (!nativeDragging && !pointerDragPos) return null
+    const items = (pointerDragPos && pointerDragRef.current?.items) || (nativeDragging ? nativeDraggedItems : null)
+    return items ? new Set(items.map((it) => dragKey(it.type, it.id))) : null
+  }, [pointerDragPos, nativeDragging, nativeDraggedItems])
+
+  // Ensure that any drag state is completely reset whenever tree contents or active workspace change
+  useEffect(() => {
+    setNativeDraggedItems(null)
+    setNativeDragging(false)
+    isNativeDragActiveRef.current = false
+    setPointerDragPos(null)
+    pointerDragRef.current = null
+    setDragOverKey(null)
+  }, [folders, links, activeWorkspaceId])
 
   const scopeIds = useMemo(() => {
     const folderSet = new Set()
@@ -112,6 +210,306 @@ export default function Tree({ engine }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeFolderId, childFolders, childLinks, wsFolders, wsLinks])
 
+  function updateDropTargetAt(x, y) {
+    const el = document.elementFromPoint(x, y)
+    let newDragOverKey = null
+    let targetEl = null
+    if (el) {
+      targetEl = el.closest('[data-dropkey]')
+      if (targetEl) {
+        newDragOverKey = targetEl.getAttribute('data-dropkey')
+      }
+    }
+    setDragOverKey(newDragOverKey)
+
+    if (lastHoveredTargetRef.current !== targetEl) {
+      if (lastHoveredTargetRef.current) {
+        lastHoveredTargetRef.current.classList.remove('ws-header-drop-target')
+      }
+      if (targetEl && newDragOverKey && newDragOverKey.startsWith('workspace:')) {
+        targetEl.classList.add('ws-header-drop-target')
+      }
+      lastHoveredTargetRef.current = targetEl
+    }
+  }
+
+  // Continuous auto-scroll loop during drag (essential for touchpad users who hold their
+  // finger at the top or bottom of the panel to scroll without needing a mouse wheel).
+  useEffect(() => {
+    const isDragging = !!pointerDragPos || nativeDragging
+    if (!isDragging) return
+
+    let rafId
+    function tick() {
+      const el = treeContainerRef.current
+      const pos = lastPointerPosRef.current
+      if (el && pos) {
+        const { x, y } = pos
+        const rect = el.getBoundingClientRect()
+        let scrolled = false
+
+        // Check horizontal tolerance (allow cursor to be slightly left/right of tree container)
+        const withinHorizontal = x >= rect.left - 50 && x <= rect.right + 50
+
+        if (withinHorizontal) {
+          // Top auto-scroll zone: cursor near or above the top edge
+          if (y <= rect.top + AUTO_SCROLL_THRESHOLD && y >= 0) {
+            const dist = (rect.top + AUTO_SCROLL_THRESHOLD) - y
+            const ratio = Math.min(1, Math.max(0, dist / AUTO_SCROLL_THRESHOLD))
+            const step = Math.round(AUTO_SCROLL_MIN_STEP + (AUTO_SCROLL_MAX_STEP - AUTO_SCROLL_MIN_STEP) * ratio)
+            const oldScroll = el.scrollTop
+            el.scrollTop = Math.max(0, el.scrollTop - step)
+            if (el.scrollTop !== oldScroll) scrolled = true
+          }
+          // Bottom auto-scroll zone: cursor near or below the bottom edge
+          else if (y >= rect.bottom - AUTO_SCROLL_THRESHOLD && y <= window.innerHeight) {
+            const dist = y - (rect.bottom - AUTO_SCROLL_THRESHOLD)
+            const ratio = Math.min(1, Math.max(0, dist / AUTO_SCROLL_THRESHOLD))
+            const step = Math.round(AUTO_SCROLL_MIN_STEP + (AUTO_SCROLL_MAX_STEP - AUTO_SCROLL_MIN_STEP) * ratio)
+            const oldScroll = el.scrollTop
+            const maxScroll = el.scrollHeight - el.clientHeight
+            el.scrollTop = Math.min(maxScroll, el.scrollTop + step)
+            if (el.scrollTop !== oldScroll) scrolled = true
+          }
+        }
+
+        // If the tree scrolled under the cursor, update the hovered drop target in real time
+        if (scrolled && pointerDragRef.current?.active) {
+          updateDropTargetAt(x, y)
+        }
+      }
+      rafId = requestAnimationFrame(tick)
+    }
+
+    rafId = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(rafId)
+  }, [!!pointerDragPos, nativeDragging])
+
+  useEffect(() => {
+    function onWindowDragEnd() {
+      handleItemDragEnd()
+    }
+    function onWindowDragOver(e) {
+      lastPointerPosRef.current = { x: e.clientX, y: e.clientY }
+      if (!nativeDragging) setNativeDragging(true)
+      isNativeDragActiveRef.current = true
+      updateDropTargetAt(e.clientX, e.clientY)
+    }
+    window.addEventListener("dragend", onWindowDragEnd)
+    window.addEventListener("dragover", onWindowDragOver)
+    return () => {
+      window.removeEventListener("dragend", onWindowDragEnd)
+      window.removeEventListener("dragover", onWindowDragOver)
+    }
+  }, [nativeDragging])
+
+  // Pre-load file blobs in memory for instant drag-and-drop file access
+  useEffect(() => {
+    if (!wsLinks || !wsLinks.length) return
+    const timeout = setTimeout(() => {
+      wsLinks.forEach((link) => {
+        if (link.fileId || link.backupFileId || link.isStoredFile || isFileUrl(link.url)) {
+          prefetchFileForLink(link)
+        }
+      })
+    }, 150)
+    return () => clearTimeout(timeout)
+  }, [wsLinks])
+
+  // When selection changes, immediately prefetch all selected items so they are ready to drag
+  useEffect(() => {
+    if (!selection || !selection.length) return
+    selection.forEach((item) => {
+      if (item.type === "link") {
+        const link = links.find((l) => l.id === item.id)
+        if (link) prefetchFileForLink(link)
+      } else if (item.type === "folder") {
+        const nested = collectLinksForOpen ? collectLinksForOpen(item) : []
+        nested.forEach((l) => prefetchFileForLink(l))
+      }
+    })
+  }, [selection, links, collectLinksForOpen])
+
+  function handleItemDragStart(e, item, rawItem) {
+    if (renamingId) {
+      e.preventDefault()
+      return
+    }
+
+    const isMulti = isSelected(item.type, item.id) && selection.length > 1
+    const itemsToDrag = isMulti ? selection : [item]
+
+    isNativeDragActiveRef.current = true
+    setNativeDragging(true)
+    setNativeDraggedItems(itemsToDrag)
+    pointerDragRef.current = null
+    setPointerDragPos(null)
+
+    e.dataTransfer.effectAllowed = "copyMove"
+    e.dataTransfer.setData("application/x-tabexplorer-items", JSON.stringify(itemsToDrag))
+
+    const uriList = []
+    const plainList = []
+    const htmlList = []
+    let primaryDownloadUrl = null
+    const activeDragFiles = []
+
+    // Collect all links involved in the drag (including children if a folder is dragged)
+    const allLinksToProcess = collectLinksForOpen(itemsToDrag)
+    const fileLinks = allLinksToProcess.filter(
+      link => isFileUrl(link.url) || link.fileId || link.isStoredFile || link.backupFileId
+    )
+    const hasAnyFiles = fileLinks.length > 0
+
+    allLinksToProcess.forEach((link) => {
+      const isFile = isFileUrl(link.url) || !!link.fileId || !!link.isStoredFile || !!link.backupFileId
+      const cached = getCachedFileForLink(link)
+      const displayName = link.title || (cached && cached.file && cached.file.name) || "file"
+
+      if (isFile) {
+        if (cached && (cached.file || cached.record)) {
+          if (cached.file) {
+            try {
+              e.dataTransfer.items.add(cached.file)
+            } catch (err) {
+              console.warn("[TabExplorer] Could not add file to dataTransfer:", err)
+            }
+          }
+          if (cached.base64) {
+            activeDragFiles.push({
+              name: cached.file?.name || cached.record?.name || displayName,
+              type: cached.file?.type || cached.record?.type || "application/octet-stream",
+              size: cached.record?.size || cached.file?.size || 0,
+              base64: cached.base64
+            })
+          }
+        }
+        plainList.push(displayName)
+      } else {
+        const effectiveUrl = link.url || ""
+        if (effectiveUrl) {
+          uriList.push(effectiveUrl)
+          plainList.push(link.originalPath || effectiveUrl)
+          htmlList.push(`<a href="${effectiveUrl}">${displayName}</a>`)
+        }
+      }
+    })
+
+    // If dragging an empty folder, still provide folder name in plain text
+    if (!allLinksToProcess.length && itemsToDrag.length === 1 && itemsToDrag[0].type === "folder") {
+      const folder = folders.find((f) => f.id === itemsToDrag[0].id) || rawItem
+      if (folder) plainList.push(folder.name || "folder")
+    }
+
+    if (hasAnyFiles) {
+      const dragId = crypto.randomUUID()
+      activeFileDrag.current = dragId
+      try {
+        e.dataTransfer.setData("text/x-tabexplorer-file", JSON.stringify({ dragId, count: fileLinks.length }))
+        e.dataTransfer.setData("application/x-tabexplorer-file-drag", "true")
+        e.dataTransfer.setData("application/x-tabexplorer-drag", "true")
+      } catch {}
+
+      const filePayload = {
+        dragId,
+        files: activeDragFiles,
+        timestamp: Date.now()
+      }
+      try {
+        chrome.storage.local.set({ __tabExplorerActiveDrag: filePayload })
+      } catch {}
+
+      const uncachedLinks = allLinksToProcess.filter((l) => {
+        const isFile = isFileUrl(l.url) || !!l.fileId || !!l.isStoredFile || !!l.backupFileId
+        return isFile && !getCachedFileForLink(l)?.base64
+      })
+
+      if (uncachedLinks.length > 0) {
+        Promise.all(uncachedLinks.map((l) => prefetchFileForLink(l))).then((entries) => {
+          const additional = []
+          entries.forEach((ent, idx) => {
+            if (ent && ent.base64) {
+              const l = uncachedLinks[idx]
+              additional.push({
+                name: ent.file?.name || ent.record?.name || l.title || "file",
+                type: ent.file?.type || ent.record?.type || "application/octet-stream",
+                size: ent.record?.size || ent.file?.size || 0,
+                base64: ent.base64
+              })
+            }
+          })
+          if (additional.length && activeFileDrag.current === dragId) {
+            chrome.storage.local.set({
+              __tabExplorerActiveDrag: { ...filePayload, files: [...activeDragFiles, ...additional] }
+            })
+          }
+        })
+      }
+    } else {
+      // Normal web bookmarks drag
+      if (primaryDownloadUrl) {
+        try {
+          e.dataTransfer.setData("DownloadURL", primaryDownloadUrl)
+        } catch {}
+      }
+      if (uriList.length) {
+        try {
+          e.dataTransfer.setData("text/uri-list", uriList.join("\r\n"))
+        } catch {}
+      }
+      if (htmlList.length) {
+        try {
+          e.dataTransfer.setData("text/html", htmlList.join("<br/>"))
+        } catch {}
+      }
+    }
+
+    if (plainList.length) {
+      try {
+        e.dataTransfer.setData("text/plain", plainList.join("\n"))
+      } catch {}
+    }
+
+    if (itemsToDrag.length > 1) {
+      try {
+        const dragBadge = document.createElement("div")
+        dragBadge.innerText = `${itemsToDrag.length} items`
+        dragBadge.style.position = "absolute"
+        dragBadge.style.top = "-9999px"
+        dragBadge.style.left = "-9999px"
+        dragBadge.style.padding = "5px 10px"
+        dragBadge.style.background = "#2563eb"
+        dragBadge.style.color = "#ffffff"
+        dragBadge.style.fontWeight = "600"
+        dragBadge.style.fontSize = "12px"
+        dragBadge.style.borderRadius = "6px"
+        dragBadge.style.boxShadow = "0 4px 12px rgba(0,0,0,0.3)"
+        dragBadge.style.zIndex = "99999"
+        document.body.appendChild(dragBadge)
+        e.dataTransfer.setDragImage(dragBadge, dragBadge.offsetWidth / 2, dragBadge.offsetHeight / 2)
+        setTimeout(() => {
+          if (dragBadge.parentNode) dragBadge.parentNode.removeChild(dragBadge)
+        }, 0)
+      } catch {}
+    }
+  }
+
+  function handleItemDragEnd() {
+    activeFileDrag.current = null
+    isNativeDragActiveRef.current = false
+    setNativeDragging(false)
+    setNativeDraggedItems(null)
+    lastPointerPosRef.current = null
+    setDragOverKey(null)
+    if (lastHoveredTargetRef.current) {
+      lastHoveredTargetRef.current.classList.remove('ws-header-drop-target')
+      lastHoveredTargetRef.current = null
+    }
+    try {
+      chrome.storage.local.remove("__tabExplorerActiveDrag")
+    } catch {}
+  }
+
   useEffect(() => {
     function onPointerMove(e) {
       const state = pointerDragRef.current
@@ -127,28 +525,9 @@ export default function Tree({ engine }) {
         }
       }
 
+      lastPointerPosRef.current = { x: e.clientX, y: e.clientY }
       setPointerDragPos({ x: e.clientX, y: e.clientY, numItems: state.items.length })
-      
-      const el = document.elementFromPoint(e.clientX, e.clientY)
-      let newDragOverKey = null
-      let targetEl = null
-      if (el) {
-        targetEl = el.closest('[data-dropkey]')
-        if (targetEl) {
-           newDragOverKey = targetEl.getAttribute('data-dropkey')
-        }
-      }
-      setDragOverKey(newDragOverKey)
-
-      if (lastHoveredTargetRef.current !== targetEl) {
-        if (lastHoveredTargetRef.current) {
-          lastHoveredTargetRef.current.classList.remove('ws-header-drop-target')
-        }
-        if (targetEl && newDragOverKey && newDragOverKey.startsWith('workspace:')) {
-          targetEl.classList.add('ws-header-drop-target')
-        }
-        lastHoveredTargetRef.current = targetEl
-      }
+      updateDropTargetAt(e.clientX, e.clientY)
     }
 
     function onPointerUp(e) {
@@ -191,8 +570,12 @@ export default function Tree({ engine }) {
          }
       }
       pointerDragRef.current = null
+      lastPointerPosRef.current = null
       setPointerDragPos(null)
       setDragOverKey(null)
+      setNativeDraggedItems(null)
+      setNativeDragging(false)
+      isNativeDragActiveRef.current = false
     }
 
     window.addEventListener("pointermove", onPointerMove)
@@ -208,8 +591,11 @@ export default function Tree({ engine }) {
   function handleDragOverTarget(e, key) {
     e.preventDefault()
     e.stopPropagation()
-    e.dataTransfer.dropEffect = "move"
+    e.dataTransfer.dropEffect = "copy"
     setDragOverKey(key)
+    lastPointerPosRef.current = { x: e.clientX, y: e.clientY }
+    isNativeDragActiveRef.current = true
+    if (!nativeDragging) setNativeDragging(true)
   }
 
   function handleDragLeaveTarget(e, key) {
@@ -217,38 +603,147 @@ export default function Tree({ engine }) {
     setDragOverKey((prev) => (prev === key ? null : prev))
   }
 
-  function handleDropTarget(e, targetFolderId) {
+  async function handleDropTarget(e, targetFolderId) {
     e.preventDefault()
     e.stopPropagation()
     setDragOverKey(null)
-    const raw = e.dataTransfer.getData("text/plain")
-    if (!raw) return
+    isNativeDragActiveRef.current = false
+    setNativeDragging(false)
+    setNativeDraggedItems(null)
+    lastPointerPosRef.current = null
     try {
-      const items = JSON.parse(raw)
-      if (Array.isArray(items) && items.length && items[0].id) {
-        moveItems(items, targetFolderId)
-        return
-      }
-    } catch {
-      // not a JSON internal move payload
+      chrome.storage.local.remove("__tabExplorerActiveDrag")
+    } catch {}
+
+    // SYNCHRONOUSLY capture dropped directory entries before any async operations
+    const droppedEntries = extractDroppedEntries(e.dataTransfer)
+
+    // 1. Check for internal move JSON payload
+    const tabExplorerData = e.dataTransfer.getData("application/x-tabexplorer-items")
+    if (tabExplorerData) {
+      try {
+        const items = JSON.parse(tabExplorerData)
+        if (Array.isArray(items) && items.length && items[0].id && items[0].type) {
+          moveItems(items, targetFolderId)
+          clearSelection()
+          return
+        }
+      } catch {}
     }
-    const trimmed = raw.trim().replace(/^["']|["']$/g, "")
-    if (trimmed && (isFileUrl(trimmed) || /^(https?|file):\/\//i.test(trimmed))) {
-      if (engine.createLink) engine.createLink("", trimmed, targetFolderId)
+
+    const raw = e.dataTransfer.getData("text/plain")
+    if (raw) {
+      try {
+        const items = JSON.parse(raw)
+        if (Array.isArray(items) && items.length && items[0].id && items[0].type) {
+          moveItems(items, targetFolderId)
+          clearSelection()
+          return
+        }
+      } catch {
+        // not a JSON internal move payload
+      }
+    }
+
+    // 2. Check for browser tabs dragged from BrowserTabsTray (instant synchronous payload)
+    const browserTabsData = e.dataTransfer.getData("application/x-tabexplorer-browser-tabs")
+    if (browserTabsData) {
+      try {
+        const tabs = JSON.parse(browserTabsData)
+        if (Array.isArray(tabs) && tabs.length > 0) {
+          if (engine.createLinksFromTabs) {
+            await engine.createLinksFromTabs(tabs, targetFolderId, activeWorkspaceId)
+          } else {
+            tabs.forEach((t) => {
+              if (engine.createLink) engine.createLink(t.title, t.url, targetFolderId, activeWorkspaceId)
+            })
+          }
+          return
+        }
+      } catch {}
+    }
+
+    // 3. Check for dropped folders/directories from OS
+    if (droppedEntries.some((en) => en && en.isDirectory)) {
+      if (engine.createDroppedFoldersAndFiles) {
+        const trees = await readAllDroppedEntries(droppedEntries)
+        if (trees && trees.length > 0) {
+          await engine.createDroppedFoldersAndFiles(trees, targetFolderId, activeWorkspaceId)
+          return
+        }
+      }
+    }
+
+    // 4. SYNCHRONOUSLY extract OS files and items before ANY async/await call!
+    const dropped = extractDroppedItems(e.dataTransfer)
+    if (dropped.files && dropped.files.length > 0) {
+      if (engine.createFiles) {
+        engine.createFiles(dropped.files, targetFolderId)
+      }
+      return
+    }
+
+    // 5. Check for browser tabs / web links dropped from Chrome address bar or page
+    if (dropped.links && dropped.links.length > 0) {
+      try {
+        const browserTabs = await resolveDroppedTabs(dropped.links)
+        if (browserTabs && browserTabs.length > 0) {
+          if (engine.createLinksFromTabs) {
+            await engine.createLinksFromTabs(browserTabs, targetFolderId, activeWorkspaceId)
+          } else {
+            browserTabs.forEach((t) => {
+              if (engine.createLink) engine.createLink(t.title, t.url, targetFolderId, activeWorkspaceId)
+            })
+          }
+          return
+        }
+      } catch (err) {
+        console.warn("[TabExplorer] resolveDroppedTabs error:", err)
+      }
+
+      dropped.links.forEach((l) => {
+        if (engine.createLink) engine.createLink(l.title, l.url, targetFolderId)
+      })
+      return
+    }
+
+    // 6. Fallback: single link or path from text/plain
+    const trimmed = (raw || "").trim().replace(/^["']|["']$/g, "")
+    if (trimmed) {
+      if (isWebUrl(trimmed)) {
+        if (engine.createLink) engine.createLink("", trimmed, targetFolderId)
+      } else if (isFileUrl(trimmed)) {
+        if (engine.createFiles) {
+          engine.createFiles([{ title: "", url: normalizeFileUrl(trimmed) }], targetFolderId)
+        }
+      }
     }
   }
 
   function handleTreeDragOver(e) {
     e.preventDefault()
+    e.dataTransfer.dropEffect = "copy"
     setDragOverKey("__root__")
+    lastPointerPosRef.current = { x: e.clientX, y: e.clientY }
+    isNativeDragActiveRef.current = true
+    if (!nativeDragging) setNativeDragging(true)
   }
 
   function handleTreeDragLeave(e) {
     if (e.currentTarget.contains(e.relatedTarget)) return
     setDragOverKey((prev) => (prev === "__root__" ? null : prev))
+    isNativeDragActiveRef.current = false
+    setNativeDragging(false)
   }
 
   function handleTreeDrop(e) {
+    isNativeDragActiveRef.current = false
+    setNativeDragging(false)
+    setNativeDraggedItems(null)
+    lastPointerPosRef.current = null
+    try {
+      chrome.storage.local.remove("__tabExplorerActiveDrag")
+    } catch {}
     handleDropTarget(e, null)
   }
 
@@ -303,11 +798,19 @@ export default function Tree({ engine }) {
               accidentally starts a drag and always toggles reliably. */}
           <div
             className="row-content"
+            draggable={!renaming && !global}
+            onDragStart={(e) => handleItemDragStart(e, { type: "folder", id: folder.id }, folder)}
+            onDragEnd={handleItemDragEnd}
+            onPointerEnter={() => {
+              const nested = collectLinksForOpen ? collectLinksForOpen({ type: "folder", id: folder.id }) : []
+              nested.forEach((l) => prefetchFileForLink(l))
+            }}
             {...(!global && !renaming ? {
               onPointerDown: (e) => {
                 if (e.button !== 0) return
                 const items = isSelected("folder", folder.id) && selection.length > 1 ? selection : [{ type: "folder", id: folder.id }]
                 pointerDragRef.current = { active: false, items, startX: e.clientX, startY: e.clientY }
+                lastPointerPosRef.current = { x: e.clientX, y: e.clientY }
               }
             } : {})}
           >
@@ -377,7 +880,7 @@ export default function Tree({ engine }) {
           clickSelect("link", link.id, e)
         }}
         onDoubleClick={() => {
-          if (openUrl) openUrl(link.url)
+          if (openUrl) openUrl(link)
           else if (typeof chrome !== "undefined" && chrome.tabs) chrome.tabs.create({ url: normalizeLinkUrl(link.url) })
         }}
         onContextMenu={(e) => openContextMenu(e, { type: "link", id: link.id })}
@@ -389,11 +892,17 @@ export default function Tree({ engine }) {
       >
         <div
             className="row-content"
+            draggable={!renaming && !global}
+            onDragStart={(e) => handleItemDragStart(e, { type: "link", id: link.id }, link)}
+            onDragEnd={handleItemDragEnd}
+            onPointerEnter={() => prefetchFileForLink(link)}
             {...(!global && !renaming ? {
               onPointerDown: (e) => {
+                prefetchFileForLink(link)
                 if (e.button !== 0) return
                 const items = isSelected("link", link.id) && selection.length > 1 ? selection : [{ type: "link", id: link.id }]
                 pointerDragRef.current = { active: false, items, startX: e.clientX, startY: e.clientY }
+                lastPointerPosRef.current = { x: e.clientX, y: e.clientY }
               }
             } : {})}
           >
@@ -457,7 +966,16 @@ export default function Tree({ engine }) {
           >
             <ChevronRight size={13} style={{ transform: isOpen ? "rotate(90deg)" : "rotate(0deg)", transition: "transform .12s ease" }} />
           </button>
-          <div className="row-content">
+          <div
+            className="row-content"
+            draggable={!renaming}
+            onDragStart={(e) => handleItemDragStart(e, { type: "folder", id: folder.id }, folder)}
+            onDragEnd={handleItemDragEnd}
+            onPointerEnter={() => {
+              const nested = collectLinksForOpen ? collectLinksForOpen({ type: "folder", id: folder.id }) : []
+              nested.forEach((l) => prefetchFileForLink(l))
+            }}
+          >
             <FolderGlyph color={folder.color} />
             {renaming ? (
               <RenameInput value={renameDraft} onChange={setRenameDraft} onCommit={commitRename} onCancel={() => setRenamingId(null)} />
@@ -523,12 +1041,18 @@ export default function Tree({ engine }) {
           clickSelect("link", link.id, e)
         }}
         onDoubleClick={() => {
-          if (openUrl) openUrl(link.url)
+          if (openUrl) openUrl(link)
           else if (typeof chrome !== "undefined" && chrome.tabs) chrome.tabs.create({ url: normalizeLinkUrl(link.url) })
         }}
         onContextMenu={(e) => openContextMenu(e, { type: "link", id: link.id })}
       >
-        <div className="row-content">
+        <div
+          className="row-content"
+          draggable={!renaming}
+          onDragStart={(e) => handleItemDragStart(e, { type: "link", id: link.id }, link)}
+          onDragEnd={handleItemDragEnd}
+          onPointerEnter={() => prefetchFileForLink(link)}
+        >
           <LinkGlyph link={link} />
           {renaming ? (
             <RenameInput value={renameDraft} onChange={setRenameDraft} onCommit={commitRename} onCancel={() => setRenamingId(null)} />

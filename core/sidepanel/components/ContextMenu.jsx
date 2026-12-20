@@ -2,7 +2,8 @@ import React, { useLayoutEffect, useRef, useState } from "react"
 
 export default function ContextMenu({
   menu, onClose, selection, clipboard,
-  onOpen, onRename, onDelete, onCut, onCopy, onPaste, onNewFolder, onNewLink, onEdit
+  onOpen, onRename, onDelete, onCut, onCopy, onPaste, onExportSelection, onNewFolder, onNewLink, onEdit,
+  onSaveBrowserTabs, browserTabsCount
 }) {
   const { x, y, target } = menu
   const menuRef = useRef(null)
@@ -48,11 +49,33 @@ export default function ContextMenu({
       {!multi && (isFolder || isLink || isWorkspace) && item("Rename", () => onRename(target), false, "F2")}
       {item("Cut", onCut, !target, "Ctrl+X")}
       {item("Copy", onCopy, !target, "Ctrl+C")}
-      {item("Paste", () => onPaste(isFolder ? target.id : null), !clipboard, "Ctrl+V")}
+      {item("Paste", () => onPaste(isFolder ? target.id : null), false, "Ctrl+V")}
+      {target && onExportSelection && item(
+        multi && selection.some((s) => s.type === target.type && s.id === target.id)
+          ? `Export Selection (${selection.length})`
+          : target.type === "workspace"
+            ? "Export Workspace"
+            : target.type === "folder"
+              ? "Export Folder"
+              : "Export Link",
+        () => onExportSelection(
+          multi && selection.some((s) => s.type === target.type && s.id === target.id)
+            ? selection
+            : [target]
+        ),
+        false,
+        "Ctrl+E"
+      )}
       {(isFolder || isWorkspace) && item("New Folder", () => onNewFolder(isFolder ? target.id : null))}
       {(isFolder || isWorkspace) && item("New Link / File", () => onNewLink(isFolder ? target.id : null))}
+      {(isFolder || isWorkspace) && onSaveBrowserTabs && item(
+        (browserTabsCount || 1) > 1
+          ? `Save Selected Browser Tabs (${browserTabsCount})`
+          : "Save Current Browser Tab",
+        () => onSaveBrowserTabs(isFolder ? target.id : null, isWorkspace ? target.id : null)
+      )}
       {target && item("Delete", () => onDelete(target), false, "Del")}
-      {target && item("Edit", () => onEdit(target))}
+      {target && item(isWorkspace ? "Edit" : "Edit / Details", () => onEdit(target))}
     </div>
   )
 }

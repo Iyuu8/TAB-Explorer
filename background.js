@@ -1,64 +1,121 @@
-// Plasmo picks this up automatically as the MV3 background service worker
-// because it's named "background.js" at the project root (or under src/ if
-// you have a src directory — keep it wherever your other entry files live).
-//
-// By default, Chrome's side panel does NOT open when the user clicks the
-// extension's toolbar icon — you have to opt in explicitly with
-// chrome.sidePanel.setPanelBehavior. Without this file, clicking the icon
-// does nothing, and the "Open side panel" entry may not show up in the
-// puzzle-piece / 3-dot menu either.
+import { captureSaveTabs } from "./core/sidepanel/lib/saveTabs"
 
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.sidePanel
-    .setPanelBehavior({ openPanelOnActionClick: true })
-    .catch((error) => console.error("[TabExplorer] setPanelBehavior failed:", error))
+chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(console.error)
+
+// Serialize snapshots and prompt claims across panels and tab events. The queue
+// only orders in-flight work. The startup decision survives worker suspension.
+let sessionQueue = Promise.resolve()
+function enqueue(operation) {
+  const result = sessionQueue.then(operation)
+  sessionQueue = result.catch(error => console.error("[TabExplorer] Session operation failed", error))
+  return result
+}
+
+function sessionKey(raw) {
+  if (typeof raw !== "string") return null
+  try {
+    const url = new URL(raw)
+    if (!["http:", "https:", "file:"].includes(url.protocol)) return null
+    url.hash = ""
+    return url.href
+  } catch {
+    return null
+  }
+}
+
+function missingTabs(saved, current) {
+  const seen = new Set(current.flatMap(tab => [sessionKey(tab.url), sessionKey(tab.pendingUrl)]))
+  return saved.filter(tab => {
+    const key = sessionKey(tab?.url)
+    if (!key || seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+async function startupCandidate() {
+  const { startupRestore } = await chrome.storage.session.get("startupRestore")
+  if (startupRestore !== undefined) return startupRestore
+  // Freeze the previous run before the first snapshot of this run overwrites it.
+  const { lastKnownSession } = await chrome.storage.local.get("lastKnownSession")
+  const candidate = Array.isArray(lastKnownSession) ? lastKnownSession : []
+  await chrome.storage.session.set({ startupRestore: candidate })
+  return candidate
+}
+
+function currentTabs() {
+  return chrome.tabs.query({ windowType: "normal" }).then(tabs => tabs.filter(tab => !tab.incognito))
+}
+
+async function saveSnapshot() {
+  const candidate = await startupCandidate()
+  const tabs = await currentTabs()
+  if (!tabs.length) return // Closing the final window must preserve its snapshot.
+  const snapshot = tabs.map(tab => ({
+    url: tab.pendingUrl || tab.url, active: tab.active, pinned: tab.pinned
+  })).filter(tab => sessionKey(tab.url))
+  if (candidate?.length) {
+    // A tab seen during startup may be closed intentionally before the panel opens.
+    const remaining = missingTabs(candidate, tabs)
+    if (remaining.length !== candidate.length) {
+      await chrome.storage.session.set({ startupRestore: remaining })
+    }
+  }
+  await chrome.storage.local.set({ lastKnownSession: snapshot })
+}
+
+let saveTimer
+function scheduleSnapshot() {
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => enqueue(saveSnapshot), 250)
+}
+
+chrome.runtime.onInstalled.addListener(() => enqueue(async () => {
+  // Installing or updating during a running browser is not a new browser session.
+  await chrome.storage.session.set({ startupRestore: null })
+  await saveSnapshot()
+}))
+chrome.runtime.onStartup.addListener(() => enqueue(startupCandidate))
+chrome.tabs.onCreated.addListener(scheduleSnapshot)
+chrome.tabs.onUpdated.addListener((_id, change) => {
+  if (change.url || change.pinned !== undefined || change.status === "complete") scheduleSnapshot()
+})
+chrome.tabs.onActivated.addListener(scheduleSnapshot)
+chrome.tabs.onRemoved.addListener((_id, info) => {
+  if (!info.isWindowClosing) scheduleSnapshot()
+})
+chrome.windows.onRemoved.addListener(scheduleSnapshot)
+
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (sender.url !== chrome.runtime.getURL("sidepanel.html")) return
+  if (message?.type !== "checkStartupRestore" && message?.type !== "restoreMissingTabs") return
+
+  enqueue(async () => {
+    if (message.type === "checkStartupRestore") {
+      const candidate = await startupCandidate()
+      if (candidate === null) return []
+      const missing = missingTabs(candidate, await currentTabs())
+      await chrome.storage.session.set({ startupRestore: null })
+      scheduleSnapshot()
+      return missing
+    }
+
+    // Tabs may have appeared while the user was reading the prompt.
+    const missing = missingTabs(message.tabs, await currentTabs())
+    for (const tab of missing) {
+      await chrome.tabs.create({ url: tab.url, active: !!tab.active, pinned: !!tab.pinned })
+    }
+    return []
+  }).then(reply, () => reply([]))
+  return true
 })
 
-// Also set it on every startup, in case the browser was updated or the
-// setting didn't persist (belt-and-suspenders — cheap to call again).
-chrome.sidePanel
-  .setPanelBehavior({ openPanelOnActionClick: true })
-  .catch((error) => console.error("[TabExplorer] setPanelBehavior failed:", error))
-
-// --- Session Restoration Feature (Explicit State Machine) ---
-
-let saveTimeout = null;
-const SAVE_DELAY = 2000;
-
-// Helper to check if a URL is a "real" tab worth saving
-function isRealTab(url) {
-  if (!url) return false;
-  if (url.startsWith("chrome://newtab")) return false;
-  if (url.startsWith("edge://newtab")) return false;
-  if (url.startsWith("about:blank")) return false;
-  return true;
-}
-
-function scheduleSessionSave() {
-  if (saveTimeout) clearTimeout(saveTimeout);
-  saveTimeout = setTimeout(async () => {
-    try {
-      const tabs = await chrome.tabs.query({});
-      const sessionTabs = tabs.map(t => ({ url: t.url, active: t.active, pinned: t.pinned }));
-      
-      const hasRealTabs = sessionTabs.some(t => isRealTab(t.url));
-      
-      if (hasRealTabs) {
-        await chrome.storage.local.set({ lastKnownSession: sessionTabs });
-      }
-    } catch (error) {
-      console.error("[TabExplorer] Failed to save session:", error);
-    }
-  }, SAVE_DELAY);
-}
-
-// Track tab changes to keep the snapshot up-to-date
-chrome.tabs.onCreated.addListener(scheduleSessionSave);
-chrome.tabs.onUpdated.addListener(scheduleSessionSave);
-chrome.tabs.onRemoved.addListener((tabId, removeInfo) => {
-  // CRITICAL: If the window is closing, do NOT update the snapshot.
-  if (removeInfo.isWindowClosing) return;
-  scheduleSessionSave();
-});
-
-
+chrome.commands.onCommand.addListener((command, tab) => {
+  if (command !== "save-tabs" || tab?.windowId == null) return
+  const windowId = tab.windowId
+  // Open synchronously within the keyboard gesture. The panel may still be mounting.
+  Promise.all([chrome.sidePanel.open({ windowId }), chrome.tabs.query({ windowId })])
+    .then(([, tabs]) => chrome.storage.session.set({
+      [`saveTabsRequest:${windowId}`]: { id: crypto.randomUUID(), ...captureSaveTabs(tabs) }
+    })).catch(error => console.error("[TabExplorer] Save shortcut failed", error))
+})

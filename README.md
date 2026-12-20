@@ -52,7 +52,7 @@ If you have used a file explorer such as Windows Explorer or a code editor's fil
 - Undo for every action that changes data, with up to 50 steps kept in history
 - Export, import, and reset for backing up and restoring data as a JSON file
 - Full keyboard shortcut support
-- Fully local storage: no account, no cloud sync, and no external server
+- Fully local storage: no account or cloud sync
 
 ## Getting Started
 
@@ -211,29 +211,13 @@ Shortcuts are automatically ignored while typing inside a text input.
 
 ## Data and Privacy
 
-TAB Explorer stores all data locally, using chrome.storage.local. There is no account, no cloud sync, and no external server.
-
-| Data | Purpose |
-|---|---|
-| Workspace, folder, and link data | Your saved workspaces, folders, links, the active workspace, and expanded-folder state |
-| Undo history | Up to 50 stored actions, kept separately so undo survives a panel restart |
-| Last known session | A rolling snapshot of currently open tabs, used for session restore |
-
-Stored data is versioned, so missing fields are safely filled in with defaults when the extension is updated, and existing data is never lost or corrupted by an update.
-
-Your data never leaves your machine unless you explicitly use Export.
+Workspace metadata, undo history, and session snapshots are stored locally in Chrome storage. Stored file contents live in the extension’s IndexedDB. JSON backups can include those contents.
 
 ## Permissions
 
-| Permission | Purpose |
-|---|---|
-| tabs | Read currently open tabs to save them, and open new tabs to restore or open saved links |
-| storage | Persist workspaces, folders, links, undo history, and session snapshots locally |
-| sidePanel | Render TAB Explorer's interface as a Chrome side panel |
-| favicon | Access Chrome's internal favicon service for high-quality site icons |
-| Host access to Google (`https://www.google.com/*`) | Fetch favicons and site icons via Google's favicon service for saved links |
+TAB Explorer uses tabs and side-panel access to manage your library, storage permissions for saved data and files, downloads access for local-file lookup, and favicon access for site icons. External favicon requests can disclose a site domain to the icon provider.
 
-TAB Explorer does not read page content, intercept network requests, track browsing history, or transmit any data anywhere.
+Broad site access (`<all_urls>`) lets a top-level content script handle file drops on websites. Dropping a file gives that site access to its name and contents. Local-file access (`file:///*`) depends on the browser’s file URL setting. See the [privacy policy](PRIVACY.md).
 
 ## Limitations
 

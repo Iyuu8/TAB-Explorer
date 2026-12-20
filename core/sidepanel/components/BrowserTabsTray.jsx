@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from "react"
+import React, { useEffect, useRef, useState } from "react"
 import { Compass, ChevronRight, CheckSquare, Square, Download, ExternalLink } from "lucide-react"
 import { getDomainFromUrl, faviconUrl } from "../lib/utils"
 
 export default function BrowserTabsTray({ engine, onSaveTabsToFolder }) {
   const [tabs, setTabs] = useState([])
   const [selectedIds, setSelectedIds] = useState(new Set())
+  const manualSelection = useRef(false)
   const [isExpanded, setIsExpanded] = useState(false)
   const activeWorkspaceId = engine?.activeWorkspaceId
   const selectedFolderId = engine?.selectedFolderId
@@ -12,37 +13,17 @@ export default function BrowserTabsTray({ engine, onSaveTabsToFolder }) {
   useEffect(() => {
     let mounted = true
 
-    function processTabs(allTabs) {
-      if (!mounted || !allTabs) return
-      const valid = allTabs.filter(
-        (t) => t && t.url && !t.url.startsWith("chrome-extension://")
-      )
-      setTabs(valid)
-
-      const highlighted = valid.filter((t) => t.highlighted)
-      if (highlighted.length > 0) {
-        setSelectedIds(new Set(highlighted.map((t) => t.id)))
-      }
-    }
-
+    let revision = 0
     function updateTabs() {
-      if (typeof chrome === "undefined" || !chrome.tabs || !chrome.tabs.query) return
-      chrome.tabs.query({ currentWindow: true }, (tabs1) => {
-        if (!mounted) return
-        if (tabs1 && tabs1.length > 0) {
-          processTabs(tabs1)
-          return
-        }
-        chrome.tabs.query({ lastFocusedWindow: true }, (tabs2) => {
-          if (!mounted) return
-          if (tabs2 && tabs2.length > 0) {
-            processTabs(tabs2)
-            return
-          }
-          chrome.tabs.query({}, (tabs3) => {
-            if (mounted && tabs3) processTabs(tabs3)
-          })
-        })
+      if (!globalThis.chrome?.tabs) return
+      const request = ++revision
+      chrome.tabs.query({ currentWindow: true }, list => {
+        if (chrome.runtime.lastError || !mounted || request !== revision || !list) return
+        const valid = list.filter(tab => tab.url && !tab.url.startsWith("chrome-extension://"))
+        setTabs(valid)
+        setSelectedIds(previous => new Set(valid
+          .filter(tab => manualSelection.current ? previous.has(tab.id) : tab.highlighted)
+          .map(tab => tab.id)))
       })
     }
 
@@ -71,10 +52,11 @@ export default function BrowserTabsTray({ engine, onSaveTabsToFolder }) {
   if (!tabs.length) return null
 
   const selectedCount = selectedIds.size
-  const targetTabs = selectedCount > 0 ? tabs.filter((t) => selectedIds.has(t.id)) : tabs
+  const targetTabs = manualSelection.current || selectedCount > 0 ? tabs.filter((t) => selectedIds.has(t.id)) : tabs
 
   function toggleTab(tabId, e) {
     e.stopPropagation()
+    manualSelection.current = true
     setSelectedIds((prev) => {
       const next = new Set(prev)
       if (next.has(tabId)) next.delete(tabId)
@@ -85,6 +67,7 @@ export default function BrowserTabsTray({ engine, onSaveTabsToFolder }) {
 
   function toggleAll(e) {
     e.stopPropagation()
+    manualSelection.current = true
     if (selectedIds.size === tabs.length) {
       setSelectedIds(new Set())
     } else {
@@ -102,9 +85,11 @@ export default function BrowserTabsTray({ engine, onSaveTabsToFolder }) {
 
   function handleHeaderDragStart(e) {
     if (e.target.closest("button")) return
-    const tabsToDrag = targetTabs.length > 0 ? targetTabs : tabs
-    if (!tabsToDrag.length) return
-    applyDragData(e, tabsToDrag)
+    if (!targetTabs.length) {
+      e.preventDefault()
+      return
+    }
+    applyDragData(e, targetTabs)
   }
 
   function applyDragData(e, tabsToDrag) {
@@ -178,6 +163,7 @@ export default function BrowserTabsTray({ engine, onSaveTabsToFolder }) {
           <button
             className="browser-tabs-action-btn"
             title={`Save ${targetTabs.length} tab(s) to ${selectedFolderId ? "selected folder" : "workspace"}`}
+            disabled={!targetTabs.length}
             onClick={handleSaveClick}
           >
             <Download size={12} />

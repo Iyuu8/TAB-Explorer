@@ -1,6 +1,6 @@
 import { captureSaveTabs } from "../lib/saveTabs"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { loadState, saveState, loadHistory, saveHistory, onStateChanged, normalizeState } from "../lib/storage"
+import { loadWorkspace, saveState, saveHistory, onStateChanged, normalizeState } from "../lib/storage"
 import {
   BATCH_SIZE,
   BATCH_DELAY_MS,
@@ -54,6 +54,13 @@ export function useTabExplorer() {
   const [collapsedWorkspaces, setCollapsedWorkspaces] = useState({})
   const [loaded, setLoaded] = useState(false)
 
+  const [loadError, setLoadError] = useState(false)
+  const [loadAttempt, setLoadAttempt] = useState(0)
+  function retryLoad() {
+    setLoadError(false)
+    setLoadAttempt(n => n + 1)
+  }
+
   const [search, setSearch] = useState("")
   const [selection, setSelection] = useState([]) // [{type:'folder'|'link'|'workspace', id}]
   const [lastSelected, setLastSelected] = useState(null)
@@ -69,9 +76,12 @@ export function useTabExplorer() {
   // Load once, persist on every change
   // -------------------------------------------------------------------
   useEffect(() => {
-    Promise.all([loadState(), loadHistory()])
-      .then(([data, history]) => {
-        const s = data || emptyState()
+    let mounted = true
+    let changedState
+    loadWorkspace()
+      .then(({ data, history }) => {
+        if (!mounted) return
+        const s = changedState || data || emptyState()
         setWorkspaces(s.workspaces || [])
         setFolders(s.folders || [])
         setLinks(s.links || [])
@@ -83,26 +93,22 @@ export function useTabExplorer() {
         setLoaded(true)
       })
       .catch((err) => {
-        console.error("[TabExplorer] Error loading state/history:", err)
-        const s = emptyState()
-        setWorkspaces(s.workspaces || [])
-        setFolders([])
-        setLinks([])
-        setActiveWorkspaceId((s.workspaces && s.workspaces[0] && s.workspaces[0].id) || null)
-        historyRef.current = []
-        setHistoryCount(0)
-        setLoaded(true)
+        if (!mounted) return
+        console.warn("[TabExplorer] Could not load workspace", err)
+        setLoadError(true)
       })
     // reflect changes made from another view (e.g. full-page command center)
-    return onStateChanged((next) => {
-      if (!next) return
+    const unsubscribe = onStateChanged((next) => {
+      if (!mounted || !next) return
+      changedState = next
       setWorkspaces(next.workspaces || [])
       setFolders(next.folders || [])
       setLinks(next.links || [])
       setActiveWorkspaceId((prev) => next.activeWorkspaceId || prev)
       setExpanded(next.expanded || {})
     })
-  }, [])
+    return () => { mounted = false; unsubscribe() }
+  }, [loadAttempt])
 
   // Auto-repair effect:
   // 1. Immediately restore any web URLs that were corrupted with file:///.../https://...
@@ -2106,6 +2112,7 @@ export function useTabExplorer() {
   // Keyboard shortcuts
   // -------------------------------------------------------------------
   useEffect(() => {
+    if (!loaded) return
     function onKeyDown(e) {
       if (renamingId || modal) return
       const tag = (e.target && e.target.tagName) || ""
@@ -2160,9 +2167,10 @@ export function useTabExplorer() {
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selection, flatVisible, clipboard, renamingId, folders, links, selectedFolderId, modal])
+  }, [loaded, selection, flatVisible, clipboard, renamingId, folders, links, selectedFolderId, modal])
 
   useEffect(() => {
+    if (!loaded) return
     function onPaste(e) {
       if (renamingId) return
       const tag = (e.target && e.target.tagName) || ""
@@ -2219,7 +2227,7 @@ export function useTabExplorer() {
     }
     window.addEventListener("paste", onPaste)
     return () => window.removeEventListener("paste", onPaste)
-  }, [renamingId, clipboard, activeWorkspaceId, selectedFolderId, selection, links, folders])
+  }, [loaded, renamingId, clipboard, activeWorkspaceId, selectedFolderId, selection, links, folders])
 
   // -------------------------------------------------------------------
   // Context menu
@@ -2241,7 +2249,7 @@ export function useTabExplorer() {
 
   return {
     // data
-    workspaces, folders, links, activeWorkspaceId, activeWorkspace, expanded, loaded,
+    workspaces, folders, links, activeWorkspaceId, activeWorkspace, expanded, loaded, loadError, retryLoad,
     wsFolders, wsLinks, childFolders, childLinks, directCount, countUnder, matchesSearch, query,
     globalChildFolders, globalChildLinks, globalDirectCount,
     globalSearchResults, getWorkspaceName, getFolderPath,

@@ -169,7 +169,13 @@ export default function SidePanel() {
   }, [loaded, selectedFolderId, setModal])
 
   if (!loaded) {
-    return <div className="panel-root loading">Loading TabExplorerâ€¦</div>
+    if (engine.loadError) return (
+      <div className="panel-root loading">
+        <p role="alert">Your workspace could not be loaded. Retry to open your saved work.</p>
+        <button type="button" className="btn-primary" onClick={engine.retryLoad}>Retry</button>
+      </div>
+    )
+    return <div className="panel-root loading">Loading TabExplorer…</div>
   }
 
   function onOpenTabsClick() {

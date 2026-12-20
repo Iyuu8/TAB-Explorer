@@ -71,58 +71,33 @@ export function normalizeHistory(raw) {
     }))
 }
 
-export function loadState() {
-  return new Promise((resolve) => {
-    if (typeof chrome === "undefined" || !chrome.storage) {
-      resolve(null)
-      return
-    }
-    // Safety timeout: if Chrome never fires the callback (e.g. context invalidated), resolve anyway
-    const timer = setTimeout(() => resolve(null), 5000)
-    try {
-      chrome.storage.local.get([STORAGE_KEY], (res) => {
-        clearTimeout(timer)
-        if (chrome.runtime.lastError) {
-          console.warn("[TabExplorer] loadState error:", chrome.runtime.lastError.message)
-          resolve(null)
-          return
-        }
-        resolve(res && res[STORAGE_KEY] ? normalizeState(res[STORAGE_KEY]) : null)
+export async function loadWorkspace() {
+  let timer
+  try {
+    const result = await Promise.race([
+      chrome.storage.local.get([STORAGE_KEY, HISTORY_KEY]),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Workspace read timed out")), 5000)
       })
-    } catch (e) {
-      clearTimeout(timer)
-      resolve(null)
+    ])
+    if (!result || typeof result !== "object") throw new Error("Missing storage response")
+    const raw = result[STORAGE_KEY]
+    if (STORAGE_KEY in result && (!raw || !Array.isArray(raw.workspaces))) {
+      throw new Error("Unreadable workspace record")
     }
-  })
+    for (const field of ["folders", "links"]) {
+      if (raw && field in raw && !Array.isArray(raw[field])) throw new Error("Unreadable " + field)
+    }
+    if (HISTORY_KEY in result && !Array.isArray(result[HISTORY_KEY])) throw new Error("Unreadable history")
+    return { data: normalizeState(raw), history: normalizeHistory(result[HISTORY_KEY]) }
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export function saveState(state) {
   if (typeof chrome === "undefined" || !chrome.storage) return
   chrome.storage.local.set({ [STORAGE_KEY]: normalizeState(state) })
-}
-
-export function loadHistory() {
-  return new Promise((resolve) => {
-    if (typeof chrome === "undefined" || !chrome.storage) {
-      resolve([])
-      return
-    }
-    const timer = setTimeout(() => resolve([]), 5000)
-    try {
-      chrome.storage.local.get([HISTORY_KEY], (res) => {
-        clearTimeout(timer)
-        if (chrome.runtime.lastError) {
-          console.warn("[TabExplorer] loadHistory error:", chrome.runtime.lastError.message)
-          resolve([])
-          return
-        }
-        resolve(normalizeHistory(res && res[HISTORY_KEY]))
-      })
-    } catch (e) {
-      clearTimeout(timer)
-      resolve([])
-    }
-  })
 }
 
 export function saveHistory(history) {

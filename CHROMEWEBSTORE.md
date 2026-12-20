@@ -48,7 +48,7 @@ PRIVACY & DATA SAFETY
 TAB Explorer is built with a local-first, privacy-by-design architecture:
 - 100% Local: All workspaces, links, and preferences are stored exclusively on your device in chrome.storage.local.
 - No Cloud: No accounts, no servers, no analytics, no cookies, and no tracking telemetry.
-- No Content Reading: The extension never reads your page contents or intercepts web traffic.
+- File drops: A content script inspects the drop target and delivers the files you drag to that website. Stored file contents live in the extension’s IndexedDB. Website icon requests may disclose a site domain to the icon provider.
 
 SUPPORT & FEEDBACK
 Open source under the MIT License. Report issues or request features at:
@@ -94,11 +94,13 @@ All assets are generated at standard Chrome Web Store specifications and stored 
 
 | Permission | Type | Justification for Chrome Web Store Reviewer |
 | :--- | :--- | :--- |
-| `tabs` | `permissions` | Required to query currently open tabs (URLs and titles) when the user explicitly clicks "Save Tabs", and to open URLs when the user opens saved bookmarks or restores a previous browsing session. |
+| `tabs` | `permissions` | Required to query currently open tabs (URLs and titles) for the browser-tabs tray, save actions, and local session snapshots, and to open URLs when the user opens saved bookmarks or restores a previous browsing session. |
 | `storage` | `permissions` | Required to persist user-created workspaces, folder structures, links, custom colors, undo/redo history, and local session snapshots locally on the user's computer via chrome.storage.local. |
 | `sidePanel` | `permissions` | Required to display the TAB Explorer user interface docked inside Chrome's native side panel. |
 | `favicon` | `permissions` | Required to display website favicon icons for saved tab links using Chrome's native internal `_favicon` cache API. |
-| `https://www.google.com/*` | `host_permissions` | Required solely to load website favicon images from Google's public favicon service (https://www.google.com/s2/favicons) for saved links when local cached icons are unavailable. |
+| `<all_urls>` | `host_permissions` | Enables the file-drop content script on supported websites. The receiving website can read or upload the files the user drops. |
+| `downloads` | `permissions` | Helps resolve local paths for downloaded files. |
+| `unlimitedStorage` | `permissions` | Supports larger locally stored file collections. |
 | `file:///*` | `host_permissions` | Required to open and access local files (such as local PDFs, HTML docs, or text files) saved by the user via their file path when 'Allow access to file URLs' is enabled. |
 
 ---
@@ -114,7 +116,7 @@ In the Chrome Developer Dashboard under the **Privacy** tab:
 - **Authentication info:** Not collected
 - **Personal communications:** Not collected
 - **Location:** Not collected
-- **Web history:** Not collected *(tab URLs are only read upon user action and stored locally on-device)*
+- **Web history:** Not collected *(the tray and session restore use tab URLs locally; external favicon requests can include site domains)*
 - **User activity:** Not collected
 - **Website content:** Not collected
 
